@@ -1,0 +1,6 @@
+## Append samples of your project ##
+resources:
+- apisix.apache.org_v1alpha1_portmanager.yaml
+- apisix.apache.org_2_apisixroute.yaml
+- apisix.apache.org_v2_apisixroute.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

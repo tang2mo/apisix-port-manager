@@ -1,0 +1,16 @@
+apiVersion: apisix.apache.org/v1alpha1
+kind: PortManager
+metadata:
+  labels:
+    app.kubernetes.io/name: src
+    app.kubernetes.io/managed-by: kustomize
+  name: apisix
+spec:
+  ingressClassName: apisix
+  portRange:
+    tcp:
+      start: 33000
+      end: 33199
+    udp:
+      start: 33200
+      end: 33219
