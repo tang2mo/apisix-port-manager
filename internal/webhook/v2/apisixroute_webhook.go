@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -38,7 +39,8 @@ var webhookClient client.Client
 // SetupApisixRouteWebhookWithManager registers the webhook for ApisixRoute in the manager.
 func SetupApisixRouteWebhookWithManager(mgr ctrl.Manager) error {
 	webhookClient = mgr.GetClient()
-	return ctrl.NewWebhookManagedBy(mgr, &apisixapacheorgv2.ApisixRoute{}).
+	return ctrl.NewWebhookManagedBy(mgr).
+		For(&apisixapacheorgv2.ApisixRoute{}).
 		WithValidator(&ApisixRouteCustomValidator{Client: mgr.GetClient()}).
 		WithDefaulter(&ApisixRouteCustomDefaulter{Client: mgr.GetClient()}).
 		Complete()
@@ -58,11 +60,16 @@ type ApisixRouteCustomDefaulter struct {
 }
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind ApisixRoute.
-func (d *ApisixRouteCustomDefaulter) Default(ctx context.Context, obj *apisixapacheorgv2.ApisixRoute) error {
-	apisixroutelog.Info("Defaulting for ApisixRoute", "name", obj.GetName())
+func (d *ApisixRouteCustomDefaulter) Default(ctx context.Context, obj runtime.Object) error {
+	route, ok := obj.(*apisixapacheorgv2.ApisixRoute)
+	if !ok {
+		return fmt.Errorf("default expected *v2.ApisixRoute but got %T", obj)
+	}
+
+	apisixroutelog.Info("Defaulting for ApisixRoute", "name", route.GetName())
 
 	service := pmservice.Service{Client: d.client()}
-	if err := service.AllocateMissingPorts(ctx, obj); err != nil {
+	if err := service.AllocateMissingPorts(ctx, route); err != nil {
 		return fmt.Errorf("default ApisixRoute ports: %w", err)
 	}
 
@@ -83,11 +90,16 @@ type ApisixRouteCustomValidator struct {
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ApisixRoute.
-func (v *ApisixRouteCustomValidator) ValidateCreate(ctx context.Context, obj *apisixapacheorgv2.ApisixRoute) (admission.Warnings, error) {
-	apisixroutelog.Info("Validation for ApisixRoute upon creation", "name", obj.GetName())
+func (v *ApisixRouteCustomValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	route, ok := obj.(*apisixapacheorgv2.ApisixRoute)
+	if !ok {
+		return nil, fmt.Errorf("validate create expected *v2.ApisixRoute but got %T", obj)
+	}
+
+	apisixroutelog.Info("Validation for ApisixRoute upon creation", "name", route.GetName())
 
 	service := pmservice.Service{Client: v.client()}
-	if err := service.ValidateRoute(ctx, obj, nil); err != nil {
+	if err := service.ValidateRoute(ctx, route, nil); err != nil {
 		return nil, err
 	}
 
@@ -95,11 +107,20 @@ func (v *ApisixRouteCustomValidator) ValidateCreate(ctx context.Context, obj *ap
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ApisixRoute.
-func (v *ApisixRouteCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *apisixapacheorgv2.ApisixRoute) (admission.Warnings, error) {
-	apisixroutelog.Info("Validation for ApisixRoute upon update", "name", newObj.GetName())
+func (v *ApisixRouteCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	oldRoute, ok := oldObj.(*apisixapacheorgv2.ApisixRoute)
+	if !ok {
+		return nil, fmt.Errorf("validate update expected old *v2.ApisixRoute but got %T", oldObj)
+	}
+	newRoute, ok := newObj.(*apisixapacheorgv2.ApisixRoute)
+	if !ok {
+		return nil, fmt.Errorf("validate update expected new *v2.ApisixRoute but got %T", newObj)
+	}
+
+	apisixroutelog.Info("Validation for ApisixRoute upon update", "name", newRoute.GetName())
 
 	service := pmservice.Service{Client: v.client()}
-	if err := service.ValidateRoute(ctx, newObj, oldObj); err != nil {
+	if err := service.ValidateRoute(ctx, newRoute, oldRoute); err != nil {
 		return nil, err
 	}
 
@@ -107,8 +128,13 @@ func (v *ApisixRouteCustomValidator) ValidateUpdate(ctx context.Context, oldObj,
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ApisixRoute.
-func (v *ApisixRouteCustomValidator) ValidateDelete(_ context.Context, obj *apisixapacheorgv2.ApisixRoute) (admission.Warnings, error) {
-	apisixroutelog.Info("Validation for ApisixRoute upon deletion", "name", obj.GetName())
+func (v *ApisixRouteCustomValidator) ValidateDelete(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+	route, ok := obj.(*apisixapacheorgv2.ApisixRoute)
+	if !ok {
+		return nil, fmt.Errorf("validate delete expected *v2.ApisixRoute but got %T", obj)
+	}
+
+	apisixroutelog.Info("Validation for ApisixRoute upon deletion", "name", route.GetName())
 
 	return nil, nil
 }
