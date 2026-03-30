@@ -17,12 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"os"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,6 +41,7 @@ import (
 	apisixapacheorgv2 "port-manager/api/v2"
 	"port-manager/internal/controller"
 	webhookv2 "port-manager/internal/webhook/v2"
+	"port-manager/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -55,11 +58,16 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations,verbs=get;update;patch
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations,verbs=get;update;patch
+
 // nolint:gocyclo
 func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
+	var webhookServiceName, webhookServiceNamespace string
+	var mutatingWebhookConfigurationName, validatingWebhookConfigurationName string
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
@@ -76,6 +84,12 @@ func main() {
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
+	flag.StringVar(&webhookServiceName, "webhook-service-name", "src-webhook-service", "The Service name used by the webhook server.")
+	flag.StringVar(&webhookServiceNamespace, "webhook-service-namespace", "", "The Service namespace used by the webhook server. Defaults to POD_NAMESPACE.")
+	flag.StringVar(&mutatingWebhookConfigurationName, "mutating-webhook-configuration-name",
+		"src-mutating-webhook-configuration", "The MutatingWebhookConfiguration to patch with the generated CA bundle.")
+	flag.StringVar(&validatingWebhookConfigurationName, "validating-webhook-configuration-name",
+		"src-validating-webhook-configuration", "The ValidatingWebhookConfiguration to patch with the generated CA bundle.")
 	flag.StringVar(&metricsCertPath, "metrics-cert-path", "",
 		"The directory that contains the metrics server certificate.")
 	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
@@ -89,6 +103,9 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	config := ctrl.GetConfigOrDie()
+	webhookServiceNamespace = resolveWebhookServiceNamespace(webhookServiceNamespace)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -111,10 +128,35 @@ func main() {
 		TLSOpts: webhookTLSOpts,
 	}
 
-	if len(webhookCertPath) > 0 {
-		setupLog.Info("Initializing webhook certificate watcher using provided certificates",
-			"webhook-cert-path", webhookCertPath, "webhook-cert-name", webhookCertName, "webhook-cert-key", webhookCertKey)
-
+	// Generate and manage webhook certificates locally so deployments do not rely on cert-manager.
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if len(webhookCertPath) == 0 {
+			tmpDir, err := os.MkdirTemp("", "port-manager-webhook-certs-*")
+			if err != nil {
+				setupLog.Error(err, "Failed to create temporary webhook certificate directory")
+				os.Exit(1)
+			}
+			webhookCertPath = tmpDir
+		}
+		clientset, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			setupLog.Error(err, "Failed to create Kubernetes client for webhook certificate bootstrap")
+			os.Exit(1)
+		}
+		bootstrapper := webhookcert.Bootstrapper{
+			Client:                             clientset,
+			CertDir:                            webhookCertPath,
+			CertName:                           webhookCertName,
+			KeyName:                            webhookCertKey,
+			ServiceName:                        webhookServiceName,
+			ServiceNamespace:                   webhookServiceNamespace,
+			MutatingWebhookConfigurationName:   mutatingWebhookConfigurationName,
+			ValidatingWebhookConfigurationName: validatingWebhookConfigurationName,
+		}
+		if err := bootstrapper.Prepare(context.Background()); err != nil {
+			setupLog.Error(err, "Failed to prepare webhook certificates")
+			os.Exit(1)
+		}
 		webhookServerOptions.CertDir = webhookCertPath
 		webhookServerOptions.CertName = webhookCertName
 		webhookServerOptions.KeyName = webhookCertKey
@@ -157,7 +199,7 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -218,4 +260,14 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+func resolveWebhookServiceNamespace(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	if podNamespace := os.Getenv("POD_NAMESPACE"); podNamespace != "" {
+		return podNamespace
+	}
+	return "src-system"
 }

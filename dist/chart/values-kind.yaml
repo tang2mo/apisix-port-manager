@@ -1,0 +1,17 @@
+# Values for validating the default chart flow on a local Kind cluster.
+# This keeps webhook and secure metrics enabled.
+
+manager:
+  image:
+    repository: controller
+    tag: latest
+    pullPolicy: IfNotPresent
+
+webhook:
+  enable: true
+
+metrics:
+  enable: true
+
+prometheus:
+  enable: false

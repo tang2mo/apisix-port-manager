@@ -123,6 +123,20 @@ docker-build: ## Build docker image with the manager.
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
 
+.PHONY: kind-load-image
+kind-load-image: ## Load IMG into the Kind cluster, building it only when it is missing locally.
+	@command -v $(KIND) >/dev/null 2>&1 || { \
+		echo "Kind is not installed. Please install Kind manually."; \
+		exit 1; \
+	}
+	@if ! $(CONTAINER_TOOL) image inspect ${IMG} >/dev/null 2>&1; then \
+		echo "Local image ${IMG} not found. Building it first..."; \
+		$(MAKE) docker-build IMG=${IMG}; \
+	else \
+		echo "Using existing local image ${IMG}"; \
+	fi
+	$(KIND) load docker-image ${IMG} --name $(KIND_CLUSTER)
+
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
 # - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/
@@ -253,3 +267,60 @@ endef
 define gomodver
 $(shell go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' $(1) 2>/dev/null)
 endef
+
+##@ Helm Deployment
+
+## Helm binary to use for deploying the chart
+HELM ?= helm
+## Namespace to deploy the Helm release
+HELM_NAMESPACE ?= src-system
+## Name of the Helm release
+HELM_RELEASE ?= src
+## Path to the Helm chart directory
+HELM_CHART_DIR ?= dist/chart
+## Additional arguments to pass to helm commands
+HELM_EXTRA_ARGS ?=
+
+.PHONY: helm-chart
+helm-chart: ## Regenerate the Helm chart from the current kustomize manifests.
+	GOCACHE=/tmp/go-build GOMODCACHE=/tmp/go-mod $(MAKE) build-installer
+	GOCACHE=/tmp/go-build GOMODCACHE=/tmp/go-mod kubebuilder edit --plugins=helm/v2-alpha
+
+.PHONY: helm-chart-force
+helm-chart-force: ## Regenerate all Helm chart files, including user-managed chart files.
+	GOCACHE=/tmp/go-build GOMODCACHE=/tmp/go-mod $(MAKE) build-installer
+	GOCACHE=/tmp/go-build GOMODCACHE=/tmp/go-mod kubebuilder edit --plugins=helm/v2-alpha --force
+
+.PHONY: install-helm
+install-helm: ## Install the latest version of Helm.
+	@command -v $(HELM) >/dev/null 2>&1 || { \
+		echo "Installing Helm..." && \
+		curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash; \
+	}
+
+.PHONY: helm-deploy
+helm-deploy: install-helm ## Deploy manager to the K8s cluster via Helm. Specify an image with IMG.
+	$(HELM) upgrade --install $(HELM_RELEASE) $(HELM_CHART_DIR) \
+		--namespace $(HELM_NAMESPACE) \
+		--create-namespace \
+		--set manager.image.repository=$${IMG%:*} \
+		--set manager.image.tag=$${IMG##*:} \
+		--wait \
+		--timeout 5m \
+		$(HELM_EXTRA_ARGS)
+
+.PHONY: helm-uninstall
+helm-uninstall: ## Uninstall the Helm release from the K8s cluster.
+	$(HELM) uninstall $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-status
+helm-status: ## Show Helm release status.
+	$(HELM) status $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-history
+helm-history: ## Show Helm release history.
+	$(HELM) history $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: helm-rollback
+helm-rollback: ## Rollback to previous Helm release.
+	$(HELM) rollback $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)

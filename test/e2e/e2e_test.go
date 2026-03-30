@@ -52,10 +52,25 @@ var _ = Describe("Manager", Ordered, func() {
 	// enforce the restricted security policy to the namespace, installing CRDs,
 	// and deploying the controller.
 	BeforeAll(func() {
-		By("creating manager namespace")
-		cmd := exec.Command("kubectl", "create", "ns", namespace)
+		By("removing stale webhook configurations from previous runs")
+		for _, args := range [][]string{
+			{"delete", "mutatingwebhookconfiguration", "src-mutating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "validatingwebhookconfiguration", "src-validating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "mutatingwebhookconfiguration", "src-port-manager-mutating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "validatingwebhookconfiguration", "src-port-manager-validating-webhook-configuration", "--ignore-not-found"},
+		} {
+			cmd := exec.Command("kubectl", args...)
+			_, _ = utils.Run(cmd)
+		}
+
+		By("ensuring the manager namespace exists")
+		cmd := exec.Command("kubectl", "get", "ns", namespace)
 		_, err := utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
+		if err != nil {
+			cmd = exec.Command("kubectl", "create", "ns", namespace)
+			_, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
+		}
 
 		By("labeling the namespace to enforce the restricted security policy")
 		cmd = exec.Command("kubectl", "label", "--overwrite", "ns", namespace,
@@ -77,8 +92,23 @@ var _ = Describe("Manager", Ordered, func() {
 	// After all tests have been executed, clean up by undeploying the controller, uninstalling CRDs,
 	// and deleting the namespace.
 	AfterAll(func() {
+		By("removing webhook configurations")
+		for _, args := range [][]string{
+			{"delete", "mutatingwebhookconfiguration", "src-mutating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "validatingwebhookconfiguration", "src-validating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "mutatingwebhookconfiguration", "src-port-manager-mutating-webhook-configuration", "--ignore-not-found"},
+			{"delete", "validatingwebhookconfiguration", "src-port-manager-validating-webhook-configuration", "--ignore-not-found"},
+		} {
+			cmd := exec.Command("kubectl", args...)
+			_, _ = utils.Run(cmd)
+		}
+
+		By("removing the metrics ClusterRoleBinding")
+		cmd := exec.Command("kubectl", "delete", "clusterrolebinding", metricsRoleBindingName, "--ignore-not-found")
+		_, _ = utils.Run(cmd)
+
 		By("cleaning up the curl pod for metrics")
-		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
+		cmd = exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
 		_, _ = utils.Run(cmd)
 
 		By("undeploying the controller-manager")
@@ -174,13 +204,17 @@ var _ = Describe("Manager", Ordered, func() {
 		})
 
 		It("should ensure the metrics endpoint is serving metrics", func() {
-			By("creating a ClusterRoleBinding for the service account to allow access to metrics")
-			cmd := exec.Command("kubectl", "create", "clusterrolebinding", metricsRoleBindingName,
-				"--clusterrole=src-metrics-reader",
-				fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
-			)
+			By("ensuring a ClusterRoleBinding exists for the service account to allow access to metrics")
+			cmd := exec.Command("kubectl", "get", "clusterrolebinding", metricsRoleBindingName)
 			_, err := utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create ClusterRoleBinding")
+			if err != nil {
+				cmd = exec.Command("kubectl", "create", "clusterrolebinding", metricsRoleBindingName,
+					"--clusterrole=src-metrics-reader",
+					fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
+				)
+				_, err = utils.Run(cmd)
+				Expect(err).NotTo(HaveOccurred(), "Failed to create ClusterRoleBinding")
+			}
 
 			By("validating that the metrics service is available")
 			cmd = exec.Command("kubectl", "get", "service", metricsServiceName, "-n", namespace)
@@ -304,18 +338,8 @@ var _ = Describe("Manager", Ordered, func() {
 			Eventually(verifyMetricsAvailable, 2*time.Minute).Should(Succeed())
 		})
 
-		It("should provisioned cert-manager", func() {
-			By("validating that cert-manager has the certificate Secret")
-			verifyCertManager := func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "secrets", "webhook-server-cert", "-n", namespace)
-				_, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-			}
-			Eventually(verifyCertManager).Should(Succeed())
-		})
-
-		It("should have CA injection for mutating webhooks", func() {
-			By("checking CA injection for mutating webhooks")
+		It("should manage CA bundles for mutating webhooks without cert-manager", func() {
+			By("checking that the mutating webhook CA bundle is populated by the manager")
 			verifyCAInjection := func(g Gomega) {
 				cmd := exec.Command("kubectl", "get",
 					"mutatingwebhookconfigurations.admissionregistration.k8s.io",
@@ -328,8 +352,8 @@ var _ = Describe("Manager", Ordered, func() {
 			Eventually(verifyCAInjection).Should(Succeed())
 		})
 
-		It("should have CA injection for validating webhooks", func() {
-			By("checking CA injection for validating webhooks")
+		It("should manage CA bundles for validating webhooks without cert-manager", func() {
+			By("checking that the validating webhook CA bundle is populated by the manager")
 			verifyCAInjection := func(g Gomega) {
 				cmd := exec.Command("kubectl", "get",
 					"validatingwebhookconfigurations.admissionregistration.k8s.io",
@@ -340,6 +364,78 @@ var _ = Describe("Manager", Ordered, func() {
 				g.Expect(len(vwhOutput)).To(BeNumerically(">", 10))
 			}
 			Eventually(verifyCAInjection).Should(Succeed())
+		})
+
+		It("should default and validate ApisixRoute through the webhook", func() {
+			By("creating a PortManager for webhook admission tests")
+			cmd := exec.Command("kubectl", "apply", "-f", "config/samples/apisix.apache.org_v1alpha1_portmanager.yaml")
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("creating an ApisixRoute without an ingress port so the mutating webhook allocates one")
+			routeFile, err := writeTemporaryManifest("webhook-defaulted-route", `apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: webhook-defaulted
+  namespace: default
+spec:
+  ingressClassName: apisix
+  stream:
+  - name: tcp
+    protocol: TCP
+    match:
+      ingressPort: 0
+    backend:
+      serviceName: kube-dns
+      servicePort: 53
+`)
+			Expect(err).NotTo(HaveOccurred())
+			defer os.Remove(routeFile)
+
+			cmd = exec.Command("kubectl", "apply", "-f", routeFile)
+			_, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				cmd = exec.Command("kubectl", "delete", "apisixroute", "webhook-defaulted", "-n", "default", "--ignore-not-found")
+				_, _ = utils.Run(cmd)
+				cmd = exec.Command("kubectl", "delete", "portmanager", "apisix", "--ignore-not-found")
+				_, _ = utils.Run(cmd)
+			}()
+
+			By("verifying the mutating webhook allocated a port from the managed range")
+			verifyAllocatedPort := func(g Gomega) {
+				cmd = exec.Command("kubectl", "get", "apisixroute", "webhook-defaulted", "-n", "default",
+					"-o", "jsonpath={.spec.stream[0].match.ingressPort}")
+				output, err := utils.Run(cmd)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(output).To(Equal("33000"))
+			}
+			Eventually(verifyAllocatedPort).Should(Succeed())
+
+			By("creating a conflicting route to verify the validating webhook rejects it")
+			conflictFile, err := writeTemporaryManifest("webhook-conflict-route", `apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: webhook-conflict
+  namespace: default
+spec:
+  ingressClassName: apisix
+  stream:
+  - name: tcp
+    protocol: TCP
+    match:
+      ingressPort: 33000
+    backend:
+      serviceName: kube-dns
+      servicePort: 53
+`)
+			Expect(err).NotTo(HaveOccurred())
+			defer os.Remove(conflictFile)
+
+			cmd = exec.Command("kubectl", "apply", "-f", conflictFile)
+			output, err := utils.Run(cmd)
+			Expect(err).To(HaveOccurred())
+			Expect(output).To(ContainSubstring("already allocated"))
 		})
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
@@ -410,4 +506,12 @@ type tokenRequest struct {
 	Status struct {
 		Token string `json:"token"`
 	} `json:"status"`
+}
+
+func writeTemporaryManifest(name, content string) (string, error) {
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("%s.yaml", name))
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }

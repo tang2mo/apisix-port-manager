@@ -1,0 +1,43 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "src.resourceName" (dict "suffix" "manager-role" "context" $) }}
+rules:
+- apiGroups:
+  - apisix.apache.org
+  resources:
+  - apisixroutes
+  - portmanagers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - apisix.apache.org
+  resources:
+  - apisixroutes/finalizers
+  - portmanagers/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - apisix.apache.org
+  resources:
+  - apisixroutes/status
+  - portmanagers/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - admissionregistration.k8s.io
+  resources:
+  - mutatingwebhookconfigurations
+  - validatingwebhookconfigurations
+  verbs:
+  - get
+  - patch
+  - update

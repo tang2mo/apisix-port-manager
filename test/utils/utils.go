@@ -31,8 +31,9 @@ const (
 	certmanagerVersion = "v1.19.4"
 	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/releases/download/%s/cert-manager.yaml"
 
-	defaultKindBinary  = "kind"
-	defaultKindCluster = "kind"
+	defaultKindBinary    = "kind"
+	defaultKindCluster   = "kind"
+	defaultContainerTool = "docker"
 )
 
 func warnError(err error) {
@@ -147,6 +148,17 @@ func LoadImageToKindClusterWithName(name string) error {
 	cmd := exec.Command(kindBinary, kindOptions...)
 	_, err := Run(cmd)
 	return err
+}
+
+// LocalImageExists returns true when the image is already available in the local container runtime.
+func LocalImageExists(name string) bool {
+	containerTool := defaultContainerTool
+	if v, ok := os.LookupEnv("CONTAINER_TOOL"); ok && v != "" {
+		containerTool = v
+	}
+	cmd := exec.Command(containerTool, "image", "inspect", name)
+	_, err := Run(cmd)
+	return err == nil
 }
 
 // GetNonEmptyLines converts given command output string into individual objects

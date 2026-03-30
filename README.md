@@ -94,18 +94,46 @@ kubectl apply -f https://raw.githubusercontent.com/<org>/src/<tag or branch>/dis
 
 ### By providing a Helm Chart
 
-1. Build the chart using the optional helm plugin
+Generate or refresh the chart from the current Kubebuilder manifests:
 
 ```sh
-kubebuilder edit --plugins=helm/v2-alpha
+make helm-chart
 ```
 
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
+The chart is generated under `dist/chart`.
+
+Install it with Helm:
+
+```sh
+helm upgrade --install port-manager ./dist/chart \
+  --namespace src-system \
+  --create-namespace \
+  --set manager.image.repository=<your-registry>/port-manager \
+  --set manager.image.tag=<tag>
+```
+
+For local Kind validation of the full default stack, use:
+
+```sh
+helm upgrade --install port-manager ./dist/chart \
+  --namespace src-system \
+  --create-namespace \
+  -f ./dist/chart/values-kind.yaml
+```
+
+For controller-only local debugging without webhook/cert-manager/metrics, use:
+
+```sh
+helm upgrade --install port-manager ./dist/chart \
+  --namespace src-system \
+  --create-namespace \
+  -f ./dist/chart/values-dev.yaml
+```
 
 **NOTE:** If you change the project, you need to update the Helm Chart
 using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
+if you create or re-scaffold webhooks, you may need to use
+`make helm-chart-force`, which runs the same plugin with
 the '--force' flag and manually ensure that any custom configuration
 previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
 is manually re-applied afterwards.
@@ -132,4 +160,3 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-

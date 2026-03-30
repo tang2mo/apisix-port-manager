@@ -1,0 +1,19 @@
+# Values for local controller-only debugging.
+# This disables webhook/metrics and tells the manager not to register webhooks.
+
+manager:
+  image:
+    repository: controller
+    tag: latest
+    pullPolicy: IfNotPresent
+  envOverrides:
+    ENABLE_WEBHOOKS: "false"
+
+webhook:
+  enable: false
+
+metrics:
+  enable: false
+
+prometheus:
+  enable: false

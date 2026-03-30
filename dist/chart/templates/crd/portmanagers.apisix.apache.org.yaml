@@ -1,0 +1,153 @@
+{{- if .Values.crd.enable }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    {{- if .Values.crd.keep }}
+    "helm.sh/resource-policy": keep
+    {{- end }}
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: portmanagers.apisix.apache.org
+spec:
+  group: apisix.apache.org
+  names:
+    kind: PortManager
+    listKind: PortManagerList
+    plural: portmanagers
+    shortNames:
+    - pm
+    singular: portmanager
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - description: IngressClass name
+      jsonPath: .spec.ingressClassName
+      name: IngressClass
+      type: string
+    - description: Allocated ports
+      jsonPath: .status.allocatedPorts
+      name: Allocated
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: PortManager is the Schema for the portmanagers API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec defines the desired state of PortManager.
+            properties:
+              ingressClassName:
+                description: IngressClassName identifies the shared APISIX ingress
+                  class this pool belongs to.
+                minLength: 1
+                type: string
+              portRange:
+                default:
+                  tcp:
+                    end: 33199
+                    start: 33000
+                  udp:
+                    end: 33219
+                    start: 33200
+                description: PortRange defines the TCP and UDP pools used for automatic
+                  allocation and validation.
+                properties:
+                  tcp:
+                    default:
+                      end: 33199
+                      start: 33000
+                    description: TCP defines the managed TCP port range.
+                    properties:
+                      end:
+                        description: End is the inclusive upper bound of the port
+                          range.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      start:
+                        description: Start is the inclusive lower bound of the port
+                          range.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    required:
+                    - end
+                    - start
+                    type: object
+                    x-kubernetes-validations:
+                    - message: start must be less than or equal to end
+                      rule: self.start <= self.end
+                  udp:
+                    default:
+                      end: 33219
+                      start: 33200
+                    description: UDP defines the managed UDP port range.
+                    properties:
+                      end:
+                        description: End is the inclusive upper bound of the port
+                          range.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      start:
+                        description: Start is the inclusive lower bound of the port
+                          range.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    required:
+                    - end
+                    - start
+                    type: object
+                    x-kubernetes-validations:
+                    - message: start must be less than or equal to end
+                      rule: self.start <= self.end
+                type: object
+                x-kubernetes-validations:
+                - message: tcp and udp ranges must not overlap
+                  rule: self.tcp.end < self.udp.start || self.udp.end < self.tcp.start
+            required:
+            - ingressClassName
+            type: object
+          status:
+            description: Status defines the observed state of PortManager.
+            properties:
+              allocatedPorts:
+                description: AllocatedPorts contains the currently used L4 ports derived
+                  from actual ApisixRoute objects.
+                items:
+                  format: int32
+                  type: integer
+                type: array
+                x-kubernetes-list-type: set
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}
